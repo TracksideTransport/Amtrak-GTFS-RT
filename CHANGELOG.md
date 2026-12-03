@@ -45,6 +45,9 @@ No configuration changes are required. Pull the new image and recreate the conta
   `feed_info.txt`'s `feed_version` gain `+names.{digest}` after `+tracks.{digest}`. Realtime feeds
   and `official-static.zip` are unchanged. `AMTRAK_STOP_NAMES=off` keeps Amtrak's names and drops the
   suffix.
+- **Runtime base image refreshed** to the current `python:3.12-slim-bookworm` digest, which
+  carries the Debian security updates (`libpam`, `libcups2`, `zlib1g`) that the release
+  vulnerability gate requires.
 
 ## [0.10.0] - 2026-11-21
 
