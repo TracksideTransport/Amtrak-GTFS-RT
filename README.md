@@ -1141,6 +1141,13 @@ announcement name (`audioName`) where Amtrak has one, else empty. The generated 
 `{stop}:station` takes the stop's final name, and each platform is named from it (`New Haven (State
 Street) Track 2`).
 
+`wheelchair_boarding` is `1` for a station Amtrak flags as accessible (`stationAccessible` in
+`https://www.amtrak.com/services/contentService.stationsinfo.json`, fetched by the worker with the
+directory). It is station-wide: the stop and its generated `{stop}:station` parent carry it, and
+the platform stops inherit it. Every other station is left empty (no information), because Amtrak's
+`false` may mean "not assessed"; a value already in the feed is never overwritten. The worker's
+`wheelChairAvailable` flag, probably a wheelchair on loan, is not published.
+
 **Sources.** Both come from the [browser worker](browser-worker/README.md), because `www.amtrak.com`
 blocks plain HTTP. The worker fetches Amtrak's station directory
 (`https://www.amtrak.com/services/data.stations.json`) in its browser page, and records each

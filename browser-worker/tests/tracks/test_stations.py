@@ -3,7 +3,7 @@
 import json
 import os
 
-from worker.tracks.stations import DIRECTORY_URL, StationsStore
+from worker.tracks.stations import ACCESS_URL, DIRECTORY_URL, StationsStore
 
 DAY = 1_209_600
 
@@ -126,7 +126,9 @@ def test_refresh_directory_fetches_once_and_backs_off_on_failure():
     good = Browser(200, _directory("BOS"))
     asyncio.run(refresh_directory(store, good, cfg, 100.0 + 3600))
     asyncio.run(refresh_directory(store, good, cfg, 100.0 + 3700))
-    assert good.calls == [DIRECTORY_URL]
+    # One good fetch is the directory plus the optional access flags; a failed one stops at the
+    # directory.
+    assert good.calls == [DIRECTORY_URL, ACCESS_URL]
     assert store.snapshot()["directory"][0]["code"] == "BOS"
 
 
@@ -177,7 +179,7 @@ def test_manual_request_fetches_once_despite_backoff(tmp_path):
     good = _Browser(200, _directory("BOS"))
     (tmp_path / "station-names-refresh-requested").write_text(f"{int(f + 40)}\n")
     asyncio.run(refresh_directory(store, good, cfg, f + 50))
-    assert len(good.calls) == 1
+    assert good.calls == [DIRECTORY_URL, ACCESS_URL]
     assert store.snapshot()["directory"][0]["code"] == "BOS"
 
 
@@ -203,4 +205,56 @@ def test_no_request_file_behaves_as_before(tmp_path):
     good = _Browser(200, _directory("BOS"))
     asyncio.run(refresh_directory(store, good, Config(), 100.0))
     asyncio.run(refresh_directory(store, good, Config(), 160.0))
-    assert len(good.calls) == 1
+    assert good.calls == [DIRECTORY_URL, ACCESS_URL]
+
+
+def _access(**flags):
+    return json.dumps(
+        {"stations": [{"stationCode": c, "stationAccessible": v} for c, v in flags.items()]}
+    )
+
+
+def test_access_flags_are_merged_into_directory_rows():
+    store = StationsStore(None)
+    body = _access(BOS=True, NYP=False, XX=True)
+    assert store.accept_directory(_directory("BOS", "NYP", "ABE"), 1.0, body)
+    rows = {r["code"]: r for r in store.snapshot()["directory"]}
+    assert rows["BOS"]["stationAccessible"] is True
+    assert rows["NYP"]["stationAccessible"] is False
+    assert "stationAccessible" not in rows["ABE"]
+
+
+def test_a_missing_or_bad_access_body_keeps_the_known_flags():
+    store = StationsStore(None)
+    assert store.accept_directory(_directory("BOS"), 1.0, _access(BOS=True))
+    for bad in (None, "", "nope", '{"stations": 5}', _access(BOS="yes")):
+        assert store.accept_directory(_directory("BOS"), 2.0, bad)
+        assert store.snapshot()["directory"][0]["stationAccessible"] is True
+
+
+def test_access_flags_persist_with_the_directory(tmp_path):
+    first = StationsStore(str(tmp_path))
+    assert first.accept_directory(_directory("BOS"), 1.0, _access(BOS=True))
+    again = StationsStore(str(tmp_path))
+    assert again.snapshot()["directory"][0]["stationAccessible"] is True
+
+
+def test_a_failing_access_fetch_does_not_stop_the_directory(tmp_path):
+    import asyncio
+
+    from worker.tracks.config import Config
+    from worker.tracks.poller import refresh_directory
+
+    class Browser:
+        def __init__(self):
+            self.calls = []
+
+        async def fetch_json(self, url, timeout_secs):
+            self.calls.append(url)
+            if url == ACCESS_URL:
+                raise RuntimeError("blocked")
+            return 200, _directory("BOS")
+
+    store = StationsStore(None)
+    asyncio.run(refresh_directory(store, Browser(), Config(), 100.0))
+    assert store.snapshot()["directory"][0]["code"] == "BOS"

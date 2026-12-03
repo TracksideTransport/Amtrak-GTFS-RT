@@ -114,6 +114,9 @@ pub fn parse_stations(body: &str) -> Result<(StationNames, Option<SystemTime>), 
                 name,
                 city,
                 facility: text(row, "facilityName64"),
+                accessible: row
+                    .get("stationAccessible")
+                    .and_then(serde_json::Value::as_bool),
             },
         );
     }
@@ -378,7 +381,8 @@ mod tests {
         serde_json::json!({
             "directory": [
                 {"code": "NYP", "name": "New York, NY", "city": "New York",
-                 "state": "NY", "facilityName64": "Moynihan Train Hall"},
+                 "state": "NY", "facilityName64": "Moynihan Train Hall",
+                 "stationAccessible": true},
                 {"code": "XX", "name": "Bad, ZZ", "city": "Bad"},
                 {"code": "ABC", "name": "", "city": "Nowhere"},
                 {"code": "DEF", "name": "Def, ST"},
@@ -424,6 +428,7 @@ mod tests {
         let (names, fetched) = parse_stations(&body("2026-11-01T12:00:00+00:00")).unwrap();
         assert_eq!(names.directory.len(), 1);
         let nyp = &names.directory["NYP"];
+        assert_eq!(nyp.accessible, Some(true));
         assert_eq!(nyp.name, "New York, NY");
         assert_eq!(nyp.city, "New York");
         assert_eq!(nyp.facility.as_deref(), Some("Moynihan Train Hall"));

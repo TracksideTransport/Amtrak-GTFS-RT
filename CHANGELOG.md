@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **`wheelchair_boarding` in `stops.txt`.** A station Amtrak flags `stationAccessible` gets
+  `wheelchair_boarding=1` on its stop and on the generated `{stop}:station` parent (the platform
+  stops inherit it); every other station stays empty (no information). The browser worker fetches
+  Amtrak's `contentService.stationsinfo.json` with the station directory, and the flag follows the
+  station names (`AMTRAK_STOP_NAMES`, refreshed with them). The column is added to `stops.txt` and
+  the static version's `+names.{digest}` changes once, so the first refresh after upgrading
+  rebuilds the static feed. Consumers that ignore the column are unaffected.
+
 ## [0.11.1] - 2026-12-03
 
 The release image now publishes from the `TracksideTransport` organization. The feed is the same as

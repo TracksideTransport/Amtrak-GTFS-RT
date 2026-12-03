@@ -25,9 +25,12 @@ import time
 
 from .store import iso_utc
 
-__all__ = ["DIRECTORY_URL", "REFRESH_REQUEST_FILE", "StationsStore"]
+__all__ = ["ACCESS_URL", "DIRECTORY_URL", "REFRESH_REQUEST_FILE", "StationsStore"]
 
 DIRECTORY_URL = "https://www.amtrak.com/services/data.stations.json"
+# Per-station access flags (``stationCode``, ``stationAccessible``, ...), merged into the
+# directory rows as ``stationAccessible`` when it can be fetched.
+ACCESS_URL = "https://www.amtrak.com/services/contentService.stationsinfo.json"
 SEEN_FIELDS = ("name", "displayName", "facility", "audioName")
 RETRY_AFTER_FAILURE_SECS = 3600
 _SEEN_FILE = "stations-seen.json"
@@ -53,6 +56,23 @@ def _valid_directory(rows: object) -> bool:
             for row in rows
         )
     )
+
+
+def _access_flags(body: str | None) -> dict[str, bool]:
+    """``{CODE: stationAccessible}`` from a stations-info body; empty when it is unusable."""
+    try:
+        document = json.loads(body) if body else None
+    except (TypeError, ValueError):
+        return {}
+    rows = document.get("stations") if isinstance(document, dict) else None
+    flags: dict[str, bool] = {}
+    for row in rows if isinstance(rows, list) else []:
+        if not isinstance(row, dict):
+            continue
+        code, accessible = row.get("stationCode"), row.get("stationAccessible")
+        if isinstance(code, str) and _CODE.fullmatch(code) and isinstance(accessible, bool):
+            flags[code.upper()] = accessible
+    return flags
 
 
 class StationsStore:
@@ -150,8 +170,13 @@ class StationsStore:
             self._handled_request = requested
         return requested
 
-    def accept_directory(self, body: str, now: float) -> bool:
-        """Store a valid directory body. A bad one records the failure and keeps the old copy."""
+    def accept_directory(self, body: str, now: float, access_body: str | None = None) -> bool:
+        """Store a valid directory body. A bad one records the failure and keeps the old copy.
+
+        ``access_body`` is the stations-info body: its ``stationAccessible`` flag is merged into
+        each row. A station it does not cover keeps the flag the previous directory had, so a
+        failed or partial access fetch never erases what is known.
+        """
         try:
             rows = json.loads(body)
         except (TypeError, ValueError):
@@ -160,6 +185,16 @@ class StationsStore:
             if not _valid_directory(rows):
                 self._last_failure = now
                 return False
+            flags = _access_flags(access_body)
+            previous = {
+                row["code"].upper(): row["stationAccessible"]
+                for row in self._directory
+                if isinstance(row.get("stationAccessible"), bool)
+            }
+            for row in rows:
+                known = flags.get(row["code"].upper(), previous.get(row["code"].upper()))
+                if known is not None:
+                    row["stationAccessible"] = known
             self._directory = rows
             self._directory_fetched_at = now
             self._last_failure = None

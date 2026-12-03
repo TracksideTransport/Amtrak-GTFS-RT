@@ -764,6 +764,7 @@ fn augment_stops(raw: &[u8], table: &PlatformTable) -> Result<Vec<u8>, AugmentEr
                 "stop_lon",
                 "stop_timezone",
                 "stop_url",
+                "wheelchair_boarding",
             ],
         );
         station[id].clone_from(&station_id);
@@ -1204,6 +1205,7 @@ NYP,Penn,40.75,-73.99,America/New_York,https://www.amtrak.com/stations/nyp\n";
                 name: "New Haven, CT".into(),
                 city: "New Haven".into(),
                 facility: Some("Union Station".into()),
+                accessible: None,
             },
         );
         let augmented =

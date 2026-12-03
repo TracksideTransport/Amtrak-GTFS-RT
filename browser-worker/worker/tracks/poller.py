@@ -33,7 +33,7 @@ from .config import Config
 from .decrypt import DecryptError, decrypt_payload
 from .lead_time import LeadProfile
 from .select import FLEET_TRAINS_SCHEMA, DueTrain, choose_fetches, due_trains, is_hot, is_warm
-from .stations import DIRECTORY_URL, StationsStore
+from .stations import ACCESS_URL, DIRECTORY_URL, StationsStore
 from .store import TrackStore
 
 logger = logging.getLogger(__name__)
@@ -583,7 +583,14 @@ async def refresh_directory(
         stations.accept_directory("", now)
         logger.exception("station directory fetch failed")
         return
-    if status == 200 and stations.accept_directory(body, now):
+    access_body = ""
+    if status == 200:
+        try:
+            access_status, fetched = await browser.fetch_json(ACCESS_URL, cfg.fetch_timeout_secs)
+            access_body = fetched if access_status == 200 else ""
+        except Exception:  # noqa: BLE001 — access flags are optional; names must still apply
+            logger.warning("station access flags not fetched")
+    if status == 200 and stations.accept_directory(body, now, access_body):
         rows = (stations.snapshot() or {}).get("directory") or []
         logger.info("station directory fetched: %d stations", len(rows))
         return
