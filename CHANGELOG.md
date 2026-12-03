@@ -7,6 +7,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.11.0] - 2026-12-03
+
+Station names from Amtrak's departure boards, and a sturdier release build.
+
+### Upgrading from 0.10.0
+
+No configuration changes are required. Pull the new image and recreate the container.
+
+- **Most `stop_name`s change.** Match stops by `stop_id`, not by name (see Changed below).
+- **New, optional: `refresh-station-names`.** Renames stops from Amtrak's current names now instead
+  of at the next 14-day renaming.
+- **New settings, both optional:** `AMTRAK_STOP_NAMES` (`on`) and `AMTRAK_STOP_NAMES_REFRESH_SECS`
+  (`1209600`).
+
 ### Added
 
 - **Station names in `stops.txt` (#179).** The service renames plain stops to the names on Amtrak's
