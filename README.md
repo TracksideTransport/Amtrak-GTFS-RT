@@ -1141,6 +1141,19 @@ announcement name (`audioName`) where Amtrak has one, else empty. The generated 
 `{stop}:station` takes the stop's final name, and each platform is named from it (`New Haven (State
 Street) Track 2`).
 
+`wheelchair_boarding` is `1` for a station Amtrak flags as accessible (`stationAccessible` in
+`https://www.amtrak.com/services/contentService.stationsinfo.json`, fetched by the worker with the
+directory). It is station-wide: the stop and its generated `{stop}:station` parent carry it, and
+the platform stops inherit it. Every other station is left empty (no information), because
+Amtrak's `false` may mean "not assessed"; a value already in the feed is never overwritten.
+
+Three custom columns carry Amtrak's raw flags, `1` or `0`, and are empty when Amtrak has no value
+(unknown is not `0`): `amtrak_station_accessible` (`stationAccessible`, so a `0` stays
+distinguishable from unknown), `amtrak_staffed` (`staffed`; GTFS has no standard field for it) and
+`amtrak_wheelchair_available` (`wheelChairAvailable`: a wheelchair to lend, not step-free access;
+PJC is accessible with none to lend). They sit on the stop and its `{stop}:station` parent; the
+platform stops leave them empty. Consumers that do not know the columns ignore them.
+
 **Sources.** Both come from the [browser worker](browser-worker/README.md), because `www.amtrak.com`
 blocks plain HTTP. The worker fetches Amtrak's station directory
 (`https://www.amtrak.com/services/data.stations.json`) in its browser page, and records each

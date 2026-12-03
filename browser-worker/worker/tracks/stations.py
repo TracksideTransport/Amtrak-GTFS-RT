@@ -25,9 +25,12 @@ import time
 
 from .store import iso_utc
 
-__all__ = ["DIRECTORY_URL", "REFRESH_REQUEST_FILE", "StationsStore"]
+__all__ = ["ACCESS_URL", "DIRECTORY_URL", "REFRESH_REQUEST_FILE", "StationsStore"]
 
 DIRECTORY_URL = "https://www.amtrak.com/services/data.stations.json"
+# Per-station access flags (``stationCode``, ``stationAccessible``, ...), merged into the
+# directory rows as ``stationAccessible``, ``staffed`` and ``wheelChairAvailable`` when it can be fetched.
+ACCESS_URL = "https://www.amtrak.com/services/contentService.stationsinfo.json"
 SEEN_FIELDS = ("name", "displayName", "facility", "audioName")
 RETRY_AFTER_FAILURE_SECS = 3600
 _SEEN_FILE = "stations-seen.json"
@@ -53,6 +56,30 @@ def _valid_directory(rows: object) -> bool:
             for row in rows
         )
     )
+
+
+_ACCESS_FIELDS = ("stationAccessible", "staffed", "wheelChairAvailable")
+
+
+def _access_flags(body: str | None) -> dict[str, dict[str, bool]]:
+    """``{CODE: {field: bool}}`` from a stations-info body; empty when it is unusable.
+
+    Only the boolean fields in ``_ACCESS_FIELDS`` are kept, each only when it is a real bool.
+    """
+    try:
+        document = json.loads(body) if body else None
+    except (TypeError, ValueError):
+        return {}
+    rows = document.get("stations") if isinstance(document, dict) else None
+    flags: dict[str, dict[str, bool]] = {}
+    for row in rows if isinstance(rows, list) else []:
+        code = row.get("stationCode") if isinstance(row, dict) else None
+        if not (isinstance(code, str) and _CODE.fullmatch(code)):
+            continue
+        known = {f: row[f] for f in _ACCESS_FIELDS if isinstance(row.get(f), bool)}
+        if known:
+            flags[code.upper()] = known
+    return flags
 
 
 class StationsStore:
@@ -150,8 +177,13 @@ class StationsStore:
             self._handled_request = requested
         return requested
 
-    def accept_directory(self, body: str, now: float) -> bool:
-        """Store a valid directory body. A bad one records the failure and keeps the old copy."""
+    def accept_directory(self, body: str, now: float, access_body: str | None = None) -> bool:
+        """Store a valid directory body. A bad one records the failure and keeps the old copy.
+
+        ``access_body`` is the stations-info body: its ``stationAccessible``, ``staffed`` and ``wheelChairAvailable``
+        flags are merged into each row. A station it does not cover keeps the flag the previous directory had, so a
+        failed or partial access fetch never erases what is known.
+        """
         try:
             rows = json.loads(body)
         except (TypeError, ValueError):
@@ -160,6 +192,15 @@ class StationsStore:
             if not _valid_directory(rows):
                 self._last_failure = now
                 return False
+            flags = _access_flags(access_body)
+            previous = {
+                row["code"].upper(): {f: row[f] for f in _ACCESS_FIELDS if isinstance(row.get(f), bool)}
+                for row in self._directory
+            }
+            for row in rows:
+                code = row["code"].upper()
+                # A fresh value wins; a field the fetch did not cover keeps the last known one.
+                row.update({**previous.get(code, {}), **flags.get(code, {})})
             self._directory = rows
             self._directory_fetched_at = now
             self._last_failure = None

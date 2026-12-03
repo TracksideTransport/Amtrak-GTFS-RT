@@ -39,6 +39,16 @@ pub struct DirectoryStation {
     pub city: String,
     /// `facilityName64`.
     pub facility: Option<String>,
+    /// Amtrak's `stationAccessible` flag, when the worker read it. Only `true` is published, as
+    /// `wheelchair_boarding=1`; `false` may mean "not assessed", so it stays unknown.
+    pub accessible: Option<bool>,
+    /// Amtrak's `staffed` flag, when the worker read it. Published as `amtrak_staffed` (`1`/`0`),
+    /// a custom column: GTFS has no standard field for a staffed station.
+    pub staffed: Option<bool>,
+    /// Amtrak's `wheelChairAvailable` flag, when the worker read it. Published as
+    /// `amtrak_wheelchair_available` (`1`/`0`), a custom column. It means a wheelchair to lend,
+    /// not step-free access: PJC is `stationAccessible` with no wheelchair to lend.
+    pub wheelchair_available: Option<bool>,
 }
 
 /// Every name input, keyed by station code.
@@ -59,6 +69,16 @@ pub struct ResolvedName {
     pub stop_desc: String,
     /// The `tts_stop_name`, empty when there is no audio name.
     pub tts_stop_name: String,
+    /// `1` when Amtrak flags the station accessible, otherwise empty (no information).
+    pub wheelchair_boarding: String,
+    /// The raw `stationAccessible` flag as `1`/`0`, empty when unknown (custom column
+    /// `amtrak_station_accessible`). Unlike `wheelchair_boarding` it keeps `0`.
+    pub amtrak_station_accessible: String,
+    /// The raw `staffed` flag as `1`/`0`, empty when unknown (custom column `amtrak_staffed`).
+    pub amtrak_staffed: String,
+    /// The raw `wheelChairAvailable` flag as `1`/`0`, empty when unknown (custom column
+    /// `amtrak_wheelchair_available`).
+    pub amtrak_wheelchair_available: String,
 }
 
 fn opt_str(
@@ -69,6 +89,25 @@ fn opt_str(
         None | Some(serde_json::Value::Null) => Ok(None),
         Some(serde_json::Value::String(text)) => Ok(Some(text.clone())),
         Some(_) => Err(format!("{key} is not a string")),
+    }
+}
+
+fn opt_bool(
+    object: &serde_json::Map<String, serde_json::Value>,
+    key: &str,
+) -> Result<Option<bool>, String> {
+    match object.get(key) {
+        None | Some(serde_json::Value::Null) => Ok(None),
+        Some(serde_json::Value::Bool(flag)) => Ok(Some(*flag)),
+        Some(_) => Err(format!("{key} is not a bool")),
+    }
+}
+
+fn flag_text(flag: Option<bool>) -> String {
+    match flag {
+        Some(true) => "1".to_string(),
+        Some(false) => "0".to_string(),
+        None => String::new(),
     }
 }
 
@@ -130,6 +169,15 @@ impl StationNames {
             if let Some(facility) = &d.facility {
                 entry.insert("facility".into(), json!(facility));
             }
+            if let Some(accessible) = d.accessible {
+                entry.insert("accessible".into(), json!(accessible));
+            }
+            if let Some(staffed) = d.staffed {
+                entry.insert("staffed".into(), json!(staffed));
+            }
+            if let Some(available) = d.wheelchair_available {
+                entry.insert("wheelchair_available".into(), json!(available));
+            }
             directory.insert(code.clone(), Value::Object(entry));
         }
         let mut seen = Map::new();
@@ -168,6 +216,12 @@ impl StationNames {
                     name: req_str(object, "name")?,
                     city: req_str(object, "city")?,
                     facility: opt_str(object, "facility")?,
+                    accessible: opt_bool(object, "accessible")
+                        .map_err(|error| format!("directory {code} {error}"))?,
+                    staffed: opt_bool(object, "staffed")
+                        .map_err(|error| format!("directory {code} {error}"))?,
+                    wheelchair_available: opt_bool(object, "wheelchair_available")
+                        .map_err(|error| format!("directory {code} {error}"))?,
                 },
             );
         }
@@ -342,12 +396,23 @@ pub fn resolve_names(
                 .and_then(|s| non_empty(&s.audio_name))
                 .unwrap_or_default()
                 .to_string();
+            let wheelchair_boarding = if dir.and_then(|d| d.accessible) == Some(true) {
+                "1".to_string()
+            } else {
+                String::new()
+            };
             (
                 code,
                 ResolvedName {
                     stop_name: item.name,
                     stop_desc,
                     tts_stop_name,
+                    wheelchair_boarding,
+                    amtrak_station_accessible: flag_text(dir.and_then(|d| d.accessible)),
+                    amtrak_staffed: flag_text(dir.and_then(|d| d.staffed)),
+                    amtrak_wheelchair_available: flag_text(
+                        dir.and_then(|d| d.wheelchair_available),
+                    ),
                 },
             )
         })
@@ -383,6 +448,25 @@ pub fn names_digest(resolved: &BTreeMap<String, ResolvedName>) -> String {
             hasher.update(field.as_bytes());
             hasher.update([0]);
         }
+        // Only a published flag is hashed, so a feed with no flags keeps its earlier digest.
+        for (label, value) in [
+            ("wheelchair_boarding=", &name.wheelchair_boarding),
+            (
+                "amtrak_station_accessible=",
+                &name.amtrak_station_accessible,
+            ),
+            ("amtrak_staffed=", &name.amtrak_staffed),
+            (
+                "amtrak_wheelchair_available=",
+                &name.amtrak_wheelchair_available,
+            ),
+        ] {
+            if !value.is_empty() {
+                hasher.update(label.as_bytes());
+                hasher.update(value.as_bytes());
+                hasher.update([0]);
+            }
+        }
         hasher.update(b"\n");
     }
     hasher
@@ -400,7 +484,8 @@ pub fn names_version_suffix(digest: &str) -> String {
 
 /// Renames the plain stops of `stops_csv` and returns the new bytes and the names digest.
 ///
-/// Adds the `stop_desc` and `tts_stop_name` columns when absent. Rows with a `location_type` other
+/// Adds the `stop_desc`, `tts_stop_name`, `wheelchair_boarding`, `amtrak_station_accessible`,
+/// `amtrak_staffed` and `amtrak_wheelchair_available` columns when absent. Rows with a `location_type` other
 /// than empty or `0`, or with a `parent_station`, are left as they are.
 ///
 /// # Errors
@@ -410,13 +495,27 @@ pub fn apply_names(
     stops_csv: &[u8],
     inputs: &StationNames,
 ) -> Result<(Vec<u8>, String), AugmentError> {
-    let (headers, mut rows) = read_stops(stops_csv, &["stop_desc", "tts_stop_name"])?;
+    let (headers, mut rows) = read_stops(
+        stops_csv,
+        &[
+            "stop_desc",
+            "tts_stop_name",
+            "wheelchair_boarding",
+            "amtrak_station_accessible",
+            "amtrak_staffed",
+            "amtrak_wheelchair_available",
+        ],
+    )?;
     let column = |name: &str| headers.iter().position(|header| header == name);
     let id = column("stop_id").ok_or_else(|| AugmentError("stops.txt has no stop_id".into()))?;
     let name =
         column("stop_name").ok_or_else(|| AugmentError("stops.txt has no stop_name".into()))?;
     let desc = column("stop_desc").unwrap_or_default();
     let tts = column("tts_stop_name").unwrap_or_default();
+    let wheelchair = column("wheelchair_boarding").unwrap_or_default();
+    let accessible = column("amtrak_station_accessible").unwrap_or_default();
+    let staffed = column("amtrak_staffed").unwrap_or_default();
+    let available = column("amtrak_wheelchair_available").unwrap_or_default();
     let location = column("location_type");
     let parent = column("parent_station");
 
@@ -437,6 +536,13 @@ pub fn apply_names(
             rows[index][name].clone_from(&found.stop_name);
             rows[index][desc].clone_from(&found.stop_desc);
             rows[index][tts].clone_from(&found.tts_stop_name);
+            // Only a flag Amtrak publishes is written; a value already in the feed is kept.
+            if !found.wheelchair_boarding.is_empty() {
+                rows[index][wheelchair].clone_from(&found.wheelchair_boarding);
+            }
+            rows[index][accessible].clone_from(&found.amtrak_station_accessible);
+            rows[index][staffed].clone_from(&found.amtrak_staffed);
+            rows[index][available].clone_from(&found.amtrak_wheelchair_available);
         }
     }
 
@@ -574,6 +680,9 @@ mod tests {
             name: name.into(),
             city: city.into(),
             facility: facility.map(str::to_string),
+            accessible: None,
+            staffed: None,
+            wheelchair_available: None,
         }
     }
 
@@ -820,11 +929,104 @@ BOS:track:1,Boston South Track 1,0,BOS:station\n";
         let text = String::from_utf8(bytes).unwrap();
         assert_eq!(
             text,
-            "stop_id,stop_name,location_type,parent_station,stop_desc,tts_stop_name\n\
-BOS,Boston,,,,\n\
-BOS:station,Boston South,1,,,\n\
-BOS:track:1,Boston South Track 1,0,BOS:station,,\n"
+            "stop_id,stop_name,location_type,parent_station,stop_desc,tts_stop_name,wheelchair_boarding,amtrak_station_accessible,amtrak_staffed,amtrak_wheelchair_available\n\
+BOS,Boston,,,,,,,,\n\
+BOS:station,Boston South,1,,,,,,,\n\
+BOS:track:1,Boston South Track 1,0,BOS:station,,,,,,\n"
         );
+    }
+
+    #[test]
+    fn accessible_station_gets_wheelchair_boarding_and_others_stay_unknown() {
+        let csv = "stop_id,stop_name,location_type,parent_station,wheelchair_boarding\n\
+BOS,Boston South,,,\n\
+NHV,New Haven,,,2\n\
+ABE,Allentown,,,\n";
+        let mut i = inputs(
+            &[],
+            &[
+                ("BOS", dir("Boston, MA", "Boston", None)),
+                ("NHV", dir("New Haven, CT", "New Haven", None)),
+                ("ABE", dir("Allentown, PA", "Allentown", None)),
+            ],
+        );
+        i.directory.get_mut("BOS").unwrap().accessible = Some(true);
+        i.directory.get_mut("NHV").unwrap().accessible = Some(false);
+        let (bytes, _) = apply_names(csv.as_bytes(), &i).unwrap();
+        let text = String::from_utf8(bytes).unwrap();
+        // `true` is published, `false` is not (it may mean "not assessed"), and an existing
+        // value is never overwritten by an unknown one.
+        assert!(text.contains("BOS,\"Boston, MA\",,,1,"), "{text}");
+        assert!(text.contains("NHV,\"New Haven, CT\",,,2,"), "{text}");
+        assert!(text.contains("ABE,\"Allentown, PA\",,,,"), "{text}");
+    }
+
+    #[test]
+    fn access_flags_change_the_digest_but_no_flags_keep_it() {
+        let csv = "stop_id,stop_name\nBOS,Boston South\n";
+        let plain = inputs(&[], &[("BOS", dir("Boston, MA", "Boston", None))]);
+        let digest = |x: &StationNames| apply_names(csv.as_bytes(), x).unwrap().1;
+        let with = |accessible: Option<bool>, staffed: Option<bool>| {
+            let mut x = plain.clone();
+            let d = x.directory.get_mut("BOS").unwrap();
+            d.accessible = accessible;
+            d.staffed = staffed;
+            digest(&x)
+        };
+        let mut available = plain.clone();
+        available
+            .directory
+            .get_mut("BOS")
+            .unwrap()
+            .wheelchair_available = Some(false);
+        assert_ne!(digest(&plain), digest(&available));
+        let none = digest(&plain);
+        assert_eq!(none, with(None, None));
+        assert_ne!(none, with(Some(true), None));
+        assert_ne!(none, with(Some(false), None), "a raw 0 is published");
+        assert_ne!(none, with(None, Some(false)));
+        assert_ne!(with(Some(true), None), with(Some(true), Some(true)));
+    }
+
+    #[test]
+    fn raw_access_columns_keep_false_and_unknown_apart() {
+        let csv = "stop_id,stop_name\nBOS,Boston South\nNHV,New Haven\nABE,Allentown\n";
+        let mut i = inputs(
+            &[],
+            &[
+                ("BOS", dir("Boston, MA", "Boston", None)),
+                ("NHV", dir("New Haven, CT", "New Haven", None)),
+                ("ABE", dir("Allentown, PA", "Allentown", None)),
+            ],
+        );
+        let set = |i: &mut StationNames, code: &str, flags: [bool; 3]| {
+            let d = i.directory.get_mut(code).unwrap();
+            d.accessible = Some(flags[0]);
+            d.staffed = Some(flags[1]);
+            d.wheelchair_available = Some(flags[2]);
+        };
+        set(&mut i, "BOS", [true, true, true]);
+        set(&mut i, "NHV", [false, false, true]);
+        let (bytes, _) = apply_names(csv.as_bytes(), &i).unwrap();
+        let text = String::from_utf8(bytes).unwrap();
+        assert!(text.starts_with(
+            "stop_id,stop_name,stop_desc,tts_stop_name,wheelchair_boarding,amtrak_station_accessible,amtrak_staffed,amtrak_wheelchair_available\n"
+        ), "{text}");
+        assert!(text.contains("BOS,\"Boston, MA\",,,1,1,1,1\n"), "{text}");
+        // `false` is published raw as 0 but stays unknown for wheelchair_boarding.
+        assert!(text.contains("NHV,\"New Haven, CT\",,,,0,0,1\n"), "{text}");
+        assert!(text.contains("ABE,\"Allentown, PA\",,,,,,\n"), "{text}");
+    }
+
+    #[test]
+    fn accessible_flag_survives_the_json_round_trip() {
+        let mut x = inputs(&[], &[("BBY", dir("Boston, MA", "Boston", None))]);
+        x.directory.get_mut("BBY").unwrap().accessible = Some(true);
+        x.directory.get_mut("BBY").unwrap().staffed = Some(false);
+        x.directory.get_mut("BBY").unwrap().wheelchair_available = Some(true);
+        assert_eq!(StationNames::from_json(&x.to_json()), Ok(x));
+        let bad = serde_json::json!({"directory": {"BBY": {"name":"B","city":"B","accessible":"yes"}}, "seen": {}});
+        assert!(StationNames::from_json(&bad).is_err());
     }
 
     #[test]
@@ -940,6 +1142,9 @@ BOS:track:1,Boston South Track 1,0,BOS:station,,\n"
                 name: "Boston, MA".into(),
                 city: "Boston".into(),
                 facility: Some("Back Bay Station".into()),
+                accessible: None,
+                staffed: None,
+                wheelchair_available: None,
             },
         );
         let mut fresh = StationNames::default();
