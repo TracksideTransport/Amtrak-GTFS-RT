@@ -311,7 +311,7 @@ if [ -n "$REAL_DOCKER" ] && "$REAL_DOCKER" compose version >/dev/null 2>&1; then
   (cd "$TMP/standalone" && "$REAL_DOCKER" compose config --format json) \
     | jq -e '[.services[].volumes[]? | select(.type == "bind")] | length == 0' >/dev/null \
     || fail 'docker-compose.yml bind-mounts a host path, so the released copy cannot run alone'
-  printf '%s\n' "$standalone_images" | grep -Eqx 'ghcr\.io/sohampatwardhan/amtrak-gtfs-rt:[0-9]+\.[0-9]+\.[0-9]+' \
+  printf '%s\n' "$standalone_images" | grep -Eqx 'ghcr\.io/tracksidetransport/amtrak-gtfs-rt:[0-9]+\.[0-9]+\.[0-9]+' \
     || fail 'docker-compose.yml alone must run only the released amtrak-gtfs-rt image'
   test "$(printf '%s\n' "$standalone_images" | wc -l | tr -d ' ')" = 1 \
     || fail 'docker-compose.yml alone must run only the amtrak-gtfs-rt service by default'

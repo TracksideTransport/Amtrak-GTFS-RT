@@ -7,6 +7,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.11.1] - 2026-12-03
+
+The release image now publishes from the `TracksideTransport` organization. The feed is the same as
+0.11.0, which was tagged but never published.
+
+### Upgrading from 0.10.0
+
+Everything in 0.11.0's upgrade notes below applies. One change is new:
+
+- **The image moved.** Pull `ghcr.io/tracksidetransport/amtrak-gtfs-rt:0.11.1`, not
+  `ghcr.io/sohampatwardhan/amtrak-gtfs-rt`. No new tags are published under the old name, and the
+  `amtrak-gtfs-rt` Compose service's `image:` line already points at the new one.
+
+### Changed
+
+- **Release and image metadata use `ghcr.io/tracksidetransport/amtrak-gtfs-rt`** and the
+  `TracksideTransport/Amtrak-GTFS-RT` repository: `release.yml`, `recover-release-provenance.yml`,
+  `docker-compose.yml`, `docker-bake.hcl`, the image's OCI `source` and `documentation` labels, the
+  release scripts and the docs. The `0.11.0` tag's release failed with `permission_denied` pushing to
+  the old namespace, so `0.11.0` has no image and no GitHub Release.
+
 ## [0.11.0] - 2026-12-03
 
 Station names from Amtrak's departure boards, and a sturdier release build.
