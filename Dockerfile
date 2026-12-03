@@ -15,7 +15,7 @@
 #   the validator JAR         rebuilt from pinned MobilityData v8.0.1 source, digest-checked.
 #   /licenses                 license notices for all of the above; /licenses/README is the index.
 #
-# It is the repository's only package, ghcr.io/sohampatwardhan/amtrak-gtfs-rt (#74).
+# It is the repository's only package, ghcr.io/tracksidetransport/amtrak-gtfs-rt (#74).
 #
 # `docker build .` builds it; the last stage is `runtime`. Run it with:
 #
@@ -290,8 +290,8 @@ COPY --chmod=u=rwX,go=rX browser-worker/worker/ /app/worker/
 # `licenses` is the project's own license. Third-party components keep theirs; see /licenses/README.
 LABEL org.opencontainers.image.title="Amtrak GTFS-RT" \
       org.opencontainers.image.description="Validated static GTFS and GTFS-Realtime feeds for Amtrak, with the browser worker and GTFS validator they use" \
-      org.opencontainers.image.source="https://github.com/sohampatwardhan/Amtrak-GTFS-RT" \
-      org.opencontainers.image.documentation="https://github.com/sohampatwardhan/Amtrak-GTFS-RT#container" \
+      org.opencontainers.image.source="https://github.com/TracksideTransport/Amtrak-GTFS-RT" \
+      org.opencontainers.image.documentation="https://github.com/TracksideTransport/Amtrak-GTFS-RT#container" \
       org.opencontainers.image.licenses="AGPL-3.0-only" \
       org.opencontainers.image.base.name="docker.io/library/python:3.12-slim-bookworm" \
       org.opencontainers.image.version="$OCI_VERSION" \

@@ -19,11 +19,11 @@ variable "FETCHER_BROWSER_BUNDLE" {
 
 # Keep in step with Cargo.toml and docker-compose.yml; scripts/check-release-metadata.sh checks it.
 variable "AMTRAK_IMAGE_TAG" {
-  default = "0.11.0"
+  default = "0.11.1"
 }
 
 variable "REGISTRY" {
-  default = "ghcr.io/sohampatwardhan"
+  default = "ghcr.io/tracksidetransport"
 }
 
 group "default" {
