@@ -214,6 +214,10 @@ def _access(**flags):
     )
 
 
+def _access_full(code, **fields):
+    return json.dumps({"stations": [{"stationCode": code, **fields}]})
+
+
 def test_access_flags_are_merged_into_directory_rows():
     store = StationsStore(None)
     body = _access(BOS=True, NYP=False, XX=True)
@@ -258,3 +262,24 @@ def test_a_failing_access_fetch_does_not_stop_the_directory(tmp_path):
     store = StationsStore(None)
     asyncio.run(refresh_directory(store, Browser(), Config(), 100.0))
     assert store.snapshot()["directory"][0]["code"] == "BOS"
+
+
+def test_staffed_and_wheelchair_flags_are_merged_and_kept():
+    store = StationsStore(None)
+    body = _access_full("BOS", stationAccessible=True, staffed=False, wheelChairAvailable=True)
+    assert store.accept_directory(_directory("BOS"), 1.0, body)
+    row = store.snapshot()["directory"][0]
+    assert (row["stationAccessible"], row["staffed"], row["wheelChairAvailable"]) == (
+        True,
+        False,
+        True,
+    )
+    # A later fetch that covers only one field keeps the others, and a non-bool is ignored.
+    partial = _access_full("BOS", staffed=True, wheelChairAvailable="yes")
+    assert store.accept_directory(_directory("BOS"), 2.0, partial)
+    row = store.snapshot()["directory"][0]
+    assert (row["stationAccessible"], row["staffed"], row["wheelChairAvailable"]) == (
+        True,
+        True,
+        True,
+    )

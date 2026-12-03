@@ -16,6 +16,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   station names (`AMTRAK_STOP_NAMES`, refreshed with them). The column is added to `stops.txt` and
   the static version's `+names.{digest}` changes once, so the first refresh after upgrading
   rebuilds the static feed. Consumers that ignore the column are unaffected.
+- **Raw access flags as custom `stops.txt` columns.** `amtrak_station_accessible`
+  (`stationAccessible`), `amtrak_staffed` (`staffed`) and `amtrak_wheelchair_available`
+  (`wheelChairAvailable`, a wheelchair to lend) are `1` or `0`, and empty when Amtrak has no value.
+  GTFS has no standard field for a staffed station or a wheelchair on loan, and
+  `amtrak_station_accessible` keeps a `0` that `wheelchair_boarding` leaves empty.
 
 ## [0.11.1] - 2026-12-03
 

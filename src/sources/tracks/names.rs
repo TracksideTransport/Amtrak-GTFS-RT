@@ -117,6 +117,10 @@ pub fn parse_stations(body: &str) -> Result<(StationNames, Option<SystemTime>), 
                 accessible: row
                     .get("stationAccessible")
                     .and_then(serde_json::Value::as_bool),
+                staffed: row.get("staffed").and_then(serde_json::Value::as_bool),
+                wheelchair_available: row
+                    .get("wheelChairAvailable")
+                    .and_then(serde_json::Value::as_bool),
             },
         );
     }
@@ -382,7 +386,8 @@ mod tests {
             "directory": [
                 {"code": "NYP", "name": "New York, NY", "city": "New York",
                  "state": "NY", "facilityName64": "Moynihan Train Hall",
-                 "stationAccessible": true},
+                 "stationAccessible": true, "staffed": false,
+                 "wheelChairAvailable": true},
                 {"code": "XX", "name": "Bad, ZZ", "city": "Bad"},
                 {"code": "ABC", "name": "", "city": "Nowhere"},
                 {"code": "DEF", "name": "Def, ST"},
@@ -429,6 +434,8 @@ mod tests {
         assert_eq!(names.directory.len(), 1);
         let nyp = &names.directory["NYP"];
         assert_eq!(nyp.accessible, Some(true));
+        assert_eq!(nyp.staffed, Some(false));
+        assert_eq!(nyp.wheelchair_available, Some(true));
         assert_eq!(nyp.name, "New York, NY");
         assert_eq!(nyp.city, "New York");
         assert_eq!(nyp.facility.as_deref(), Some("Moynihan Train Hall"));

@@ -67,6 +67,8 @@ fn station_names() -> StationNames {
         facility: Some(facility.to_string()),
         // New York is flagged accessible, so the validators see a `wheelchair_boarding` value.
         accessible: (city == "New York").then_some(true),
+        staffed: (city == "New York").then_some(true),
+        wheelchair_available: (city == "New York").then_some(true),
     };
     StationNames {
         directory: BTreeMap::from([
