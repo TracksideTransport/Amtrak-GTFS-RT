@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.12.1] - 2026-12-03
+
 ### Fixed
 
 - **`static.zip` no longer puts Los Banos, CA in Manitoba.** Amtrak's official feed gives stop `LBO`
