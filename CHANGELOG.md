@@ -7,6 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.12.0] - 2026-12-03
+
+The static feed now carries Amtrak's station access flags.
+
+### Upgrading from 0.11.1
+
+- **`stops.txt` gains four columns** (`wheelchair_boarding`, `amtrak_station_accessible`,
+  `amtrak_staffed`, `amtrak_wheelchair_available`), and the static version's `+names.{digest}`
+  changes once, so the first station-names refresh after the upgrade rebuilds the static feed
+  (run `amtrak-gtfs-rt-service refresh-station-names` to do it at once). Consumers that do not
+  know a column ignore it. The flags come with the station names, so they need `AMTRAK_STOP_NAMES`
+  on (the default).
+
 ### Added
 
 - **`wheelchair_boarding` in `stops.txt`.** A station Amtrak flags `stationAccessible` gets
