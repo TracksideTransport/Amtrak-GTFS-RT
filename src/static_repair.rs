@@ -7,6 +7,12 @@
 //! every later schedule, the service drops those stop times, which keeps each trip's other calls,
 //! and logs which stops were missing. The transform is deterministic, so unchanged upstream bytes
 //! still compare equal.
+//!
+//! A second repair corrects stops whose published location or timezone is provably wrong, from a
+//! small checked-in table ([`STOP_CORRECTIONS`]). Each correction names the exact upstream value
+//! it replaces and applies to that value only, so it stops applying on its own once Amtrak
+//! publishes a different one. Only `stop_lat`, `stop_lon`, and `stop_timezone` are touched, never
+//! an id. Neither repair changes `feed_info.txt`, so the static version is unaffected.
 
 use crate::static_augment::{fail, read_entry, replace_entry, AugmentError, UTF8_BOM};
 use std::collections::{BTreeMap, HashSet};
@@ -17,13 +23,173 @@ const STOP_TIMES_FILE: &str = "stop_times.txt";
 /// `upstream` without stop times whose stop is missing from `stops.txt`, or `None` when nothing
 /// needs repair or the archive cannot be read (the parse that follows then reports why).
 pub fn repair_static(upstream: &[u8]) -> Option<Vec<u8>> {
-    match drop_dangling_stop_times(upstream) {
+    let dropped = attempt(drop_dangling_stop_times(upstream));
+    let after_drop = dropped.as_deref().unwrap_or(upstream);
+    match attempt(correct_stops(after_drop, STOP_CORRECTIONS)) {
+        Some(corrected) => Some(corrected),
+        None => dropped,
+    }
+}
+
+fn attempt(result: Result<Option<Vec<u8>>, AugmentError>) -> Option<Vec<u8>> {
+    match result {
         Ok(repaired) => repaired,
         Err(error) => {
             tracing::warn!(%error, stage = "static", "static repair skipped");
             None
         }
     }
+}
+
+/// One stop field and the upstream value a correction replaces.
+pub struct FieldFix {
+    /// `stops.txt` column.
+    pub column: &'static str,
+    /// The wrong value Amtrak publishes. Anything else is left alone.
+    pub from: &'static str,
+    /// The corrected value.
+    pub to: &'static str,
+}
+
+/// Corrections for one stop, with the evidence for them.
+pub struct StopCorrection {
+    /// `stop_id` the fixes apply to.
+    pub stop_id: &'static str,
+    /// Why the upstream values are wrong and where the new ones come from.
+    pub reason: &'static str,
+    /// Field replacements.
+    pub fixes: &'static [FieldFix],
+}
+
+/// Known upstream location and timezone errors, as published in the 20261203 feed.
+///
+/// WMD (Williams), SAA (Sacramento) and OLD (Orland) are California Thruway stops whose
+/// coordinates are in California but whose timezone says `America/New_York`. LBO (Los Banos, CA)
+/// has coordinates in Manitoba, Canada, and the same Eastern timezone; Amtrak's station directory
+/// lists it as Pacific. The LBO replacement is the OpenStreetMap geocode of 955 W Pacheco Blvd,
+/// Los Banos, the stop address third-party schedule aggregators give; Amtrak publishes none, so it
+/// is accurate to the block, not the curb.
+pub const STOP_CORRECTIONS: &[StopCorrection] = &[
+    StopCorrection {
+        stop_id: "LBO",
+        reason: "coordinates are in Manitoba; Los Banos is in California",
+        fixes: &[
+            FieldFix {
+                column: "stop_lat",
+                from: "54.77395978",
+                to: "37.0566",
+            },
+            FieldFix {
+                column: "stop_lon",
+                from: "-101.84806319",
+                to: "-120.8697",
+            },
+            FieldFix {
+                column: "stop_timezone",
+                from: "America/New_York",
+                to: "America/Los_Angeles",
+            },
+        ],
+    },
+    StopCorrection {
+        stop_id: "WMD",
+        reason: "Williams, CA is in the Pacific timezone",
+        fixes: &[FieldFix {
+            column: "stop_timezone",
+            from: "America/New_York",
+            to: "America/Los_Angeles",
+        }],
+    },
+    StopCorrection {
+        stop_id: "SAA",
+        reason: "Sacramento, CA is in the Pacific timezone",
+        fixes: &[FieldFix {
+            column: "stop_timezone",
+            from: "America/New_York",
+            to: "America/Los_Angeles",
+        }],
+    },
+    StopCorrection {
+        stop_id: "OLD",
+        reason: "Orland, CA is in the Pacific timezone",
+        fixes: &[FieldFix {
+            column: "stop_timezone",
+            from: "America/New_York",
+            to: "America/Los_Angeles",
+        }],
+    },
+];
+
+/// `upstream` with `corrections` applied to `stops.txt`, or `None` when no field still holds the
+/// wrong value.
+fn correct_stops(
+    upstream: &[u8],
+    corrections: &[StopCorrection],
+) -> Result<Option<Vec<u8>>, AugmentError> {
+    let stops = read_entry(upstream, STOPS_FILE)?;
+    let mut reader = csv_reader(&stops);
+    let headers = reader
+        .headers()
+        .map_err(|error| fail("stops.txt header", error))?
+        .clone();
+    let id = column(&mut reader, STOPS_FILE, "stop_id")?;
+    let mut rows = Vec::new();
+    let mut changed = false;
+    for record in reader.records() {
+        let record = record.map_err(|error| fail("stops.txt row", error))?;
+        let stop_id = record.get(id).unwrap_or_default().trim();
+        let Some(correction) = corrections.iter().find(|c| c.stop_id == stop_id) else {
+            rows.push(record);
+            continue;
+        };
+        let mut fields: Vec<String> = record.iter().map(str::to_string).collect();
+        for fix in correction.fixes {
+            let Some(index) = headers
+                .iter()
+                .position(|header| header.trim() == fix.column)
+            else {
+                continue;
+            };
+            if fields.get(index).map(|value| value.trim()) == Some(fix.from) {
+                fields[index] = fix.to.to_string();
+                changed = true;
+                tracing::warn!(
+                    stop = stop_id,
+                    column = fix.column,
+                    from = fix.from,
+                    to = fix.to,
+                    reason = correction.reason,
+                    stage = "static",
+                    "stop field is wrong upstream; corrected"
+                );
+            }
+        }
+        rows.push(csv::StringRecord::from(fields));
+    }
+    if !changed {
+        return Ok(None);
+    }
+    let mut writer = csv::WriterBuilder::new()
+        .flexible(true)
+        .terminator(csv::Terminator::Any(b'\n'))
+        .from_writer(Vec::new());
+    writer
+        .write_record(&headers)
+        .map_err(|error| fail("stops.txt write", error))?;
+    for row in &rows {
+        writer
+            .write_record(row)
+            .map_err(|error| fail("stops.txt write", error))?;
+    }
+    let body = writer
+        .into_inner()
+        .map_err(|error| fail("stops.txt write", error))?;
+    let mut rewritten = Vec::new();
+    if stops.starts_with(UTF8_BOM) {
+        rewritten.extend_from_slice(UTF8_BOM);
+    }
+    rewritten.extend_from_slice(&body);
+    replace_entry(upstream, STOPS_FILE, &rewritten).map(Some)
 }
 
 fn drop_dangling_stop_times(upstream: &[u8]) -> Result<Option<Vec<u8>>, AugmentError> {
@@ -157,6 +323,109 @@ PAG,PAG,Pascagoula Amtrak Station,https://www.amtrak.com/stations/pag,America/Ch
             read_entry(&repaired, STOPS_FILE),
             read_entry(&upstream, STOPS_FILE)
         );
+    }
+
+    fn zip_with_stops(stops: &str) -> Vec<u8> {
+        let base = mardi_gras_zip(DANGLING);
+        replace_entry(&base, STOPS_FILE, stops.as_bytes()).unwrap()
+    }
+
+    const BAD_STOPS: &str = "stop_id,stop_name,stop_timezone,stop_lat,stop_lon\n\
+BIX,Biloxi,America/Chicago,30.398,-88.892\n\
+LBO,Lbo,America/New_York,54.77395978,-101.84806319\n\
+WMD,Wmd,America/New_York,39.157083,-122.146998\n\
+NHV,New Haven,America/New_York,41.297,-72.926\n\
+PAG,Pascagoula,America/Chicago,30.367,-88.556\n";
+
+    fn stop_row(zip: &[u8], stop: &str) -> Vec<String> {
+        let stops = read_entry(zip, STOPS_FILE).unwrap();
+        let mut reader = csv_reader(&stops);
+        let row = reader
+            .records()
+            .map(Result::unwrap)
+            .find(|record| &record[0] == stop)
+            .unwrap();
+        row.iter().map(str::to_string).collect()
+    }
+
+    #[test]
+    fn known_wrong_stop_fields_are_corrected() {
+        let upstream = zip_with_stops(BAD_STOPS);
+        let repaired = repair_static(&upstream).unwrap();
+        assert_eq!(
+            stop_row(&repaired, "LBO"),
+            ["LBO", "Lbo", "America/Los_Angeles", "37.0566", "-120.8697"]
+        );
+        assert_eq!(
+            stop_row(&repaired, "WMD"),
+            [
+                "WMD",
+                "Wmd",
+                "America/Los_Angeles",
+                "39.157083",
+                "-122.146998"
+            ]
+        );
+        // Other stops, including an Eastern one, are untouched.
+        for stop in ["BIX", "NHV", "PAG"] {
+            assert_eq!(stop_row(&repaired, stop), stop_row(&upstream, stop));
+        }
+        assert_eq!(repair_static(&upstream), Some(repaired.clone()));
+        // The repair of an already repaired feed is a no-op.
+        assert_eq!(repair_static(&repaired), None);
+        assert_eq!(
+            read_entry(&repaired, "feed_info.txt"),
+            read_entry(&upstream, "feed_info.txt")
+        );
+    }
+
+    #[test]
+    fn a_value_amtrak_has_fixed_is_not_overwritten() {
+        let fixed = "stop_id,stop_name,stop_timezone,stop_lat,stop_lon\n\
+LBO,Los Banos,America/Los_Angeles,37.06,-120.85\n\
+WMD,Wmd,America/Los_Angeles,39.157083,-122.146998\n";
+        assert_eq!(
+            correct_stops(&zip_with_stops(fixed), STOP_CORRECTIONS).unwrap(),
+            None
+        );
+        // A new wrong coordinate Amtrak publishes later is not ours to replace either.
+        let moved = "stop_id,stop_name,stop_timezone,stop_lat,stop_lon\n\
+LBO,Lbo,America/New_York,55.0,-101.0\n";
+        let repaired = correct_stops(&zip_with_stops(moved), STOP_CORRECTIONS)
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            stop_row(&repaired, "LBO"),
+            ["LBO", "Lbo", "America/Los_Angeles", "55.0", "-101.0"]
+        );
+    }
+
+    #[test]
+    fn stop_corrections_keep_the_bom_and_parse() {
+        let mut stops = UTF8_BOM.to_vec();
+        stops.extend_from_slice(BAD_STOPS.as_bytes());
+        let upstream = replace_entry(&mardi_gras_zip(DANGLING), STOPS_FILE, &stops).unwrap();
+        let repaired = repair_static(&upstream).unwrap();
+        assert!(read_entry(&repaired, STOPS_FILE)
+            .unwrap()
+            .starts_with(UTF8_BOM));
+        let gtfs = Gtfs::from_reader(Cursor::new(repaired)).unwrap();
+        assert_eq!(
+            gtfs.stops["LBO"].timezone.as_deref(),
+            Some("America/Los_Angeles")
+        );
+        assert_eq!(gtfs.stops["LBO"].latitude, Some(37.0566));
+    }
+
+    #[test]
+    fn corrections_cover_only_stops_that_exist_upstream_wrong() {
+        // Every correction must change something on the feed it was written for.
+        for correction in STOP_CORRECTIONS {
+            assert!(!correction.fixes.is_empty(), "{}", correction.stop_id);
+            for fix in correction.fixes {
+                assert_ne!(fix.from, fix.to, "{} {}", correction.stop_id, fix.column);
+            }
+        }
     }
 
     #[test]
