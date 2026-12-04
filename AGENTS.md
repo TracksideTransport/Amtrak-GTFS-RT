@@ -47,7 +47,7 @@ Checked-in paths, until the split replaces them:
 | `src/main.rs` subcommand | `amtrak-gtfs-rt-service refresh-station-names` runs `request_station_names_refresh` (`src/lib.rs`): it writes `{AMTRAK_OUTPUT_DIR}/tracks/station-names-refresh-requested` (Unix seconds), starts nothing, and exits `2` when names are off. The names refresher wakes every minute for it; the worker refetches the directory once per request and never deletes the file |
 | `src/static_augment.rs` | Adds platform stops to the published static ZIP when tracks are on |
 | `src/static_names.rs` | Station naming ladder for `stops.txt` (`stop_name`, `stop_desc`, `tts_stop_name`), the applied-names file, and the `+names.{digest}` digest. Pure and deterministic; the ladder runs on every build |
-| `src/static_repair.rs` | Drops stop times whose `stop_id` is missing from `stops.txt` |
+| `src/static_repair.rs` | Drops stop times whose `stop_id` is missing from `stops.txt`, and corrects the few stop coordinates and timezones in `STOP_CORRECTIONS` (each only while the official value is still the known-bad one) |
 | `src/static_gtfs.rs` | Exact-byte static validation and the pending/active lifecycle |
 | `src/orchestrator.rs` | Source selection, one coherent generation, polling |
 | `src/schedule_relationship.rs` | Writes `SCHEDULED` wherever a trip descriptor (trip update, vehicle position, alert informed entity) or stop time update leaves `schedule_relationship` unset. The generation builder calls it on each product after every source and rewrite; values a source set are kept |

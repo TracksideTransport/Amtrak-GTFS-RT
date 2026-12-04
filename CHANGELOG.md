@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- **`static.zip` no longer puts Los Banos, CA in Manitoba.** Amtrak's official feed gives stop `LBO`
+  coordinates in Canada (54.77395978, -101.84806319) and the Eastern timezone, and gives the
+  California Thruway stops `WMD`, `SAA` and `OLD` the Eastern timezone too. The published
+  `static.zip` now carries `America/Los_Angeles` for all four and, for `LBO`, coordinates at
+  955 W Pacheco Blvd, Los Banos (37.0566, -120.8697; the OpenStreetMap geocode of the address
+  schedule aggregators list, accurate to the block). Each correction applies only while Amtrak
+  still publishes the known-wrong value, and logs a warning when it does. `official-static.zip`
+  stays byte for byte; `platform-addon.zip` lists `stops.txt` as before. No id, parent or version
+  changes.
+
 ## [0.12.0] - 2026-12-03
 
 The static feed now carries Amtrak's station access flags.
