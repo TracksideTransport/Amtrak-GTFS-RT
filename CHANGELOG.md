@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.13.0] - 2026-12-11
+
 ### Added
 
 - **CIDR ranges in `AMTRAK_ALLOWED_PEER_IPS`.** An entry of the form `address/prefix`
@@ -17,6 +19,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   The startup banner lists the ranges. An IPv4-mapped IPv6 peer (`::ffff:a.b.c.d`) is now judged
   as its IPv4 address, for exact entries and for the loopback-only default too. Forwarded headers
   are still ignored (#201).
+
+### Changed
+
+- **`serde_json` 1.0.154 to 1.0.157**, which fixes RUSTSEC-2026-0649. The service does not use
+  `RawValue`, so it was not affected; the update keeps the release dependency audit free of the new finding.
 
 ### Fixed
 
