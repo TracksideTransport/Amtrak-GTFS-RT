@@ -390,6 +390,17 @@ default gateway, which is the address a request through a published port arrives
 nobody and only loopback peers are served. Other containers on the same network are not the
 gateway; list their exact IPs beside the keyword (`gateway,172.31.240.10`).
 
+**A private network where the caller's address changes on every deploy** (Railway, Fly.io, a
+Kubernetes pod network) cannot be listed by exact address. Name the network's range instead:
+`AMTRAK_ALLOWED_PEER_IPS=fd12:3456::/32`, or `10.0.0.0/8`, with `gateway` and exact addresses
+beside it if you also need them. Take the range from the platform's private-network
+documentation, and keep it as narrow as the platform allows. A prefix of `0` is refused, since a
+range that admits every peer is no allowlist. A platform whose private network is IPv6-only needs
+`AMTRAK_BIND_ADDR=[::]:8080`; on Linux that listens on IPv4 too unless the host sets
+`net.ipv6.bindv6only=1`, and an IPv4 client then arrives as `::ffff:a.b.c.d`, which the service
+judges as its IPv4 address. Do not give the service a public domain or published port on that platform: its edge proxy may
+connect from an address inside the range, and would be admitted.
+
 > [!WARNING]
 > With `--network host` the container shares the host's interfaces, so `0.0.0.0:8080` listens on
 > every host interface and `gateway` is your LAN router. Keep a host-networked run on loopback:
@@ -621,7 +632,7 @@ Restart=on-failure
 | `AMTRAK_FALLBACK_ASM_URL` | `https://asm-backend.transitdocs.com/map` | Override for the fallback's map URL. An explicitly empty value turns the fallback off |
 | `AMTRAK_FILTER_CAPITAL_CORRIDOR` | off | Drop Capital Corridor (route 84); a better feed exists via 511.org. Accepts the same on/off words as `AMTRAK_TRACKS`; any other value is a startup error |
 | `AMTRAK_BIND_ADDR` | `127.0.0.1:8080` | HTTP bind address; non-loopback requires an allowlist |
-| `AMTRAK_ALLOWED_PEER_IPS` | empty | Comma-separated exact peer IPs, or the keyword `gateway` (the IPv4 default gateway, resolved at startup; the image default); empty admits loopback only |
+| `AMTRAK_ALLOWED_PEER_IPS` | empty | Comma-separated exact peer IPs, CIDR ranges (`10.0.0.0/8`, `fd12:3456::/32`; prefix `0` is refused), or the keyword `gateway` (the IPv4 default gateway, resolved at startup; the image default); empty admits loopback only |
 | `AMTRAK_PUBLIC_URL` | empty | Base URL the startup banner prints, for a listener reached through a published port (Compose sets `http://127.0.0.1:8090`). Display only. Empty prints the bind address, with `0.0.0.0` shown as `127.0.0.1` |
 | `AMTRAK_GTFS_VALIDATOR_JAR` | `./tools/gtfs-validator-v8.0.1-cli.jar` | Readable, approved MobilityData validator 8.0.1 CLI JAR (official host artifact or repository-hardened container build) |
 | `AMTRAK_GENERATION_BUDGET_BYTES` | `268435456` (256 MiB) | Unique on-disk bytes kept for generations. The current feed set is never deleted. `0` disables the cap |

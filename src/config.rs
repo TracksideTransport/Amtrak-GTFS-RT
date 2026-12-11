@@ -1,7 +1,7 @@
 use std::collections::BTreeSet;
 use std::fmt;
 use std::io::Read;
-use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::thread;
@@ -608,6 +608,9 @@ pub struct Config {
     pub filter_capital_corridor: bool,
     pub bind_addr: SocketAddr,
     pub allowed_peer_ips: BTreeSet<IpAddr>,
+    /// CIDR ranges named in `AMTRAK_ALLOWED_PEER_IPS` (`10.0.0.0/8`, `fd12:3456::/32`), for a
+    /// network where the peer's address changes on every deploy.
+    pub allowed_peer_nets: BTreeSet<PeerNet>,
     /// `AMTRAK_ALLOWED_PEER_IPS` named the keyword `gateway`: admit this host's IPv4 default
     /// gateway, resolved once by [`Config::validate`]. Inside a container that is the address a
     /// request through a published port arrives from.
@@ -649,32 +652,119 @@ pub struct ValidatedConfig {
     pub public_url: Option<String>,
 }
 
-/// Exact transport-peer policy for protected HTTP routes.
+/// A CIDR range of transport peers, such as `10.0.0.0/8` or `fd12:3456::/32`.
+///
+/// The network address is stored with its host bits cleared, so `10.1.2.3/8` and `10.0.0.0/8` are
+/// the same range. A prefix of 0 is refused: a range that admits every peer is no allowlist.
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+pub struct PeerNet {
+    network: IpAddr,
+    prefix: u8,
+}
+
+impl PeerNet {
+    /// Parses `address/prefix`. The error says what is wrong with the entry, without its field name.
+    fn parse(entry: &str) -> Result<Self, String> {
+        let (address, prefix) = entry
+            .split_once('/')
+            .ok_or_else(|| "is not an address/prefix range".to_string())?;
+        let address: IpAddr = address
+            .trim()
+            .parse()
+            .map_err(|error| format!("has an invalid address: {error}"))?;
+        let width: u8 = if address.is_ipv4() { 32 } else { 128 };
+        let prefix: u8 = prefix
+            .trim()
+            .parse()
+            .map_err(|_| format!("has a prefix that is not a number from 1 to {width}"))?;
+        if prefix == 0 {
+            return Err(
+                "has prefix 0, which admits every peer; list the ranges you trust".to_string(),
+            );
+        }
+        if prefix > width {
+            return Err(format!("has prefix {prefix}, but the longest is {width}"));
+        }
+        Ok(Self {
+            network: mask_address(address, prefix),
+            prefix,
+        })
+    }
+
+    /// Whether `peer` is in this range. An IPv4-mapped IPv6 peer (`::ffff:a.b.c.d`, how a
+    /// dual-stack listener reports an IPv4 client) counts as its IPv4 address.
+    fn contains(&self, peer: IpAddr) -> bool {
+        let peer = canonical_peer(peer);
+        match (self.network, peer) {
+            (IpAddr::V4(_), IpAddr::V4(_)) | (IpAddr::V6(_), IpAddr::V6(_)) => {
+                mask_address(peer, self.prefix) == self.network
+            }
+            _ => false,
+        }
+    }
+}
+
+impl fmt::Display for PeerNet {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(formatter, "{}/{}", self.network, self.prefix)
+    }
+}
+
+/// `address` with every bit after the first `prefix` cleared. `prefix` must not exceed the
+/// address width (32 for IPv4, 128 for IPv6).
+fn mask_address(address: IpAddr, prefix: u8) -> IpAddr {
+    match address {
+        IpAddr::V4(v4) => {
+            let mask = u32::MAX.checked_shl(32 - u32::from(prefix)).unwrap_or(0);
+            IpAddr::V4(Ipv4Addr::from(u32::from(v4) & mask))
+        }
+        IpAddr::V6(v6) => {
+            let mask = u128::MAX.checked_shl(128 - u32::from(prefix)).unwrap_or(0);
+            IpAddr::V6(Ipv6Addr::from(u128::from(v6) & mask))
+        }
+    }
+}
+
+/// An IPv4-mapped IPv6 peer as its IPv4 address; any other peer unchanged.
+fn canonical_peer(peer: IpAddr) -> IpAddr {
+    match peer {
+        IpAddr::V6(v6) => v6.to_ipv4_mapped().map_or(peer, IpAddr::V4),
+        IpAddr::V4(_) => peer,
+    }
+}
+
+/// Transport-peer policy for protected HTTP routes.
 ///
 /// An empty allowlist admits loopback peers only. A non-empty allowlist admits
-/// exactly its members; forwarded identity headers are outside this contract.
+/// exactly its exact addresses and the peers inside its ranges; forwarded identity
+/// headers are outside this contract.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct AccessPolicy {
     allowed_peer_ips: BTreeSet<IpAddr>,
+    allowed_peer_nets: BTreeSet<PeerNet>,
 }
 
 impl AccessPolicy {
     /// Who may read the protected routes, for the startup banner.
     pub fn describe(&self) -> String {
-        if self.allowed_peer_ips.is_empty() {
+        if self.allowed_peer_ips.is_empty() && self.allowed_peer_nets.is_empty() {
             return "loopback clients only".to_string();
         }
         let peers: Vec<String> = self
             .allowed_peer_ips
             .iter()
             .map(ToString::to_string)
+            .chain(self.allowed_peer_nets.iter().map(ToString::to_string))
             .collect();
         format!("only {}", peers.join(", "))
     }
 
     #[cfg(test)]
     pub(crate) fn from_allowed_ips_for_test(allowed_peer_ips: BTreeSet<IpAddr>) -> Self {
-        Self { allowed_peer_ips }
+        Self {
+            allowed_peer_ips,
+            allowed_peer_nets: BTreeSet::new(),
+        }
     }
 }
 
@@ -774,8 +864,11 @@ impl Config {
             .unwrap_or_else(|| "127.0.0.1:8080".to_string())
             .parse::<SocketAddr>()
             .map_err(|error| ConfigError::new("AMTRAK_BIND_ADDR", error.to_string()))?;
-        let (allowed_peer_ips, allow_default_gateway) =
-            parse_peer_ips(get("AMTRAK_ALLOWED_PEER_IPS"))?;
+        let PeerEntries {
+            ips: allowed_peer_ips,
+            nets: allowed_peer_nets,
+            gateway: allow_default_gateway,
+        } = parse_peer_ips(get("AMTRAK_ALLOWED_PEER_IPS"))?;
         let gtfs_validator_jar = get("AMTRAK_GTFS_VALIDATOR_JAR")
             .unwrap_or_else(|| DEFAULT_VALIDATOR_JAR.to_string())
             .into();
@@ -801,6 +894,7 @@ impl Config {
             filter_capital_corridor,
             bind_addr,
             allowed_peer_ips,
+            allowed_peer_nets,
             allow_default_gateway,
             freshness_limit: Duration::from_secs(300),
             gtfs_validator_jar,
@@ -866,6 +960,7 @@ impl Config {
         }
         if !self.bind_addr.ip().is_loopback()
             && self.allowed_peer_ips.is_empty()
+            && self.allowed_peer_nets.is_empty()
             && !self.allow_default_gateway
         {
             return Err(ConfigError::new(
@@ -901,7 +996,10 @@ impl Config {
             bind_addr: self.bind_addr,
             freshness_limit: self.freshness_limit,
             gtfs_validator_jar: self.gtfs_validator_jar,
-            access_policy: AccessPolicy { allowed_peer_ips },
+            access_policy: AccessPolicy {
+                allowed_peer_ips,
+                allowed_peer_nets: self.allowed_peer_nets,
+            },
             generation_retention: GenerationRetention {
                 budget_bytes: self.generation_budget_bytes,
                 retain_superseded: Duration::from_secs(self.generation_retain_secs),
@@ -916,13 +1014,19 @@ impl Config {
 /// Evaluates the direct socket peer for a protected route.
 ///
 /// Forwarding headers are deliberately absent from this interface. An empty
-/// policy admits loopback peers, while a configured policy admits only exact
-/// addresses.
+/// policy admits loopback peers, while a configured policy admits only its
+/// exact addresses and the peers inside its ranges. An IPv4-mapped IPv6 peer is
+/// judged as its IPv4 address.
 pub fn authorize(policy: &AccessPolicy, peer: IpAddr) -> AccessDecision {
-    let allowed = if policy.allowed_peer_ips.is_empty() {
+    let peer = canonical_peer(peer);
+    let allowed = if policy.allowed_peer_ips.is_empty() && policy.allowed_peer_nets.is_empty() {
         peer.is_loopback()
     } else {
         policy.allowed_peer_ips.contains(&peer)
+            || policy
+                .allowed_peer_nets
+                .iter()
+                .any(|net| net.contains(peer))
     };
     if allowed {
         AccessDecision::Allow
@@ -949,30 +1053,48 @@ fn validate_static_url(value: &str) -> Result<(), ConfigError> {
 /// Allowlist keyword for the IPv4 default gateway (the container image's default).
 pub const GATEWAY_KEYWORD: &str = "gateway";
 
-/// Exact addresses plus whether the `gateway` keyword was named.
-fn parse_peer_ips(value: Option<String>) -> Result<(BTreeSet<IpAddr>, bool), ConfigError> {
-    let mut addresses = BTreeSet::new();
-    let mut gateway = false;
+/// What `AMTRAK_ALLOWED_PEER_IPS` named: exact addresses, CIDR ranges, and whether the `gateway`
+/// keyword was among them.
+struct PeerEntries {
+    ips: BTreeSet<IpAddr>,
+    nets: BTreeSet<PeerNet>,
+    gateway: bool,
+}
+
+fn parse_peer_ips(value: Option<String>) -> Result<PeerEntries, ConfigError> {
+    let mut entries = PeerEntries {
+        ips: BTreeSet::new(),
+        nets: BTreeSet::new(),
+        gateway: false,
+    };
     let Some(value) = value else {
-        return Ok((addresses, gateway));
+        return Ok(entries);
     };
     if value.trim().is_empty() {
-        return Ok((addresses, gateway));
+        return Ok(entries);
     }
     for entry in value.split(',').map(str::trim) {
         if entry.eq_ignore_ascii_case(GATEWAY_KEYWORD) {
-            gateway = true;
-            continue;
+            entries.gateway = true;
+        } else if entry.contains('/') {
+            let net = PeerNet::parse(entry).map_err(|reason| {
+                ConfigError::new(
+                    "AMTRAK_ALLOWED_PEER_IPS",
+                    format!("entry {entry:?} {reason}"),
+                )
+            })?;
+            entries.nets.insert(net);
+        } else {
+            let address = entry.parse().map_err(|error| {
+                ConfigError::new(
+                    "AMTRAK_ALLOWED_PEER_IPS",
+                    format!("entry {entry:?} is invalid: {error}"),
+                )
+            })?;
+            entries.ips.insert(address);
         }
-        let address = entry.parse().map_err(|error| {
-            ConfigError::new(
-                "AMTRAK_ALLOWED_PEER_IPS",
-                format!("entry {entry:?} is invalid: {error}"),
-            )
-        })?;
-        addresses.insert(address);
     }
-    Ok((addresses, gateway))
+    Ok(entries)
 }
 
 /// This host's IPv4 default gateway, read from `/proc/net/route`. `None` off Linux or with no
@@ -1643,6 +1765,170 @@ mod tests {
             resolved.access_policy.describe(),
             "only 10.0.0.4, 172.17.0.1"
         );
+    }
+
+    fn policy_for(peers: &str) -> AccessPolicy {
+        Config::from_map(map(&[
+            ("AMTRAK_BIND_ADDR", "[::]:8080"),
+            ("AMTRAK_ALLOWED_PEER_IPS", peers),
+        ]))
+        .unwrap()
+        .validate_with(|_| Ok(()), || None)
+        .unwrap()
+        .access_policy
+    }
+
+    fn decide(policy: &AccessPolicy, peer: &str) -> AccessDecision {
+        authorize(policy, peer.parse().unwrap())
+    }
+
+    #[test]
+    fn ranges_mix_with_exact_addresses_and_the_gateway_keyword() {
+        let config = Config::from_map(map(&[
+            ("AMTRAK_BIND_ADDR", "0.0.0.0:8080"),
+            (
+                "AMTRAK_ALLOWED_PEER_IPS",
+                "gateway, 10.0.0.4, 10.8.0.0/16, fd12:3456::/32",
+            ),
+        ]))
+        .unwrap();
+        assert!(config.allow_default_gateway);
+        assert_eq!(config.allowed_peer_ips.len(), 1);
+        assert_eq!(config.allowed_peer_nets.len(), 2);
+        let resolved = config
+            .validate_with(|_| Ok(()), || Some(Ipv4Addr::new(172, 17, 0, 1)))
+            .unwrap();
+        assert_eq!(
+            resolved.access_policy.describe(),
+            "only 10.0.0.4, 172.17.0.1, 10.8.0.0/16, fd12:3456::/32"
+        );
+    }
+
+    #[test]
+    fn a_range_alone_is_enough_for_a_non_loopback_bind() {
+        let policy = policy_for("10.0.0.0/8");
+        assert_eq!(decide(&policy, "10.200.1.9"), AccessDecision::Allow);
+        assert_eq!(decide(&policy, "11.0.0.1"), AccessDecision::Deny);
+        assert_eq!(decide(&policy, "127.0.0.1"), AccessDecision::Deny);
+    }
+
+    #[test]
+    fn ipv4_ranges_admit_exactly_their_addresses() {
+        let policy = policy_for("192.168.4.0/24");
+        for (peer, decision) in [
+            ("192.168.4.0", AccessDecision::Allow),
+            ("192.168.4.1", AccessDecision::Allow),
+            ("192.168.4.255", AccessDecision::Allow),
+            ("192.168.3.255", AccessDecision::Deny),
+            ("192.168.5.0", AccessDecision::Deny),
+            ("10.0.0.1", AccessDecision::Deny),
+        ] {
+            assert_eq!(decide(&policy, peer), decision, "{peer}");
+        }
+        let single = policy_for("203.0.113.7/32");
+        assert_eq!(decide(&single, "203.0.113.7"), AccessDecision::Allow);
+        assert_eq!(decide(&single, "203.0.113.8"), AccessDecision::Deny);
+    }
+
+    #[test]
+    fn ipv6_ranges_admit_exactly_their_addresses() {
+        let policy = policy_for("fd12:3456::/32");
+        for (peer, decision) in [
+            ("fd12:3456::1", AccessDecision::Allow),
+            (
+                "fd12:3456:ffff:ffff:ffff:ffff:ffff:ffff",
+                AccessDecision::Allow,
+            ),
+            ("fd12:3455:ffff::1", AccessDecision::Deny),
+            ("fd12:3457::1", AccessDecision::Deny),
+            ("::1", AccessDecision::Deny),
+            ("10.0.0.1", AccessDecision::Deny),
+        ] {
+            assert_eq!(decide(&policy, peer), decision, "{peer}");
+        }
+        let single = policy_for("fd00::7/128");
+        assert_eq!(decide(&single, "fd00::7"), AccessDecision::Allow);
+        assert_eq!(decide(&single, "fd00::8"), AccessDecision::Deny);
+    }
+
+    #[test]
+    fn an_ipv4_mapped_peer_is_judged_as_its_ipv4_address() {
+        let ranged = policy_for("10.0.0.0/8");
+        assert_eq!(decide(&ranged, "::ffff:10.1.2.3"), AccessDecision::Allow);
+        assert_eq!(decide(&ranged, "::ffff:11.1.2.3"), AccessDecision::Deny);
+        let exact = policy_for("10.0.0.4");
+        assert_eq!(decide(&exact, "::ffff:10.0.0.4"), AccessDecision::Allow);
+        assert_eq!(decide(&exact, "::ffff:10.0.0.5"), AccessDecision::Deny);
+        let v6_only = policy_for("fd12:3456::/32");
+        assert_eq!(decide(&v6_only, "::ffff:10.1.2.3"), AccessDecision::Deny);
+        let local = Config::from_map(map(&[]))
+            .unwrap()
+            .validate_with(|_| Ok(()), || None)
+            .unwrap();
+        assert_eq!(
+            authorize(&local.access_policy, "::ffff:127.0.0.1".parse().unwrap()),
+            AccessDecision::Allow
+        );
+    }
+
+    #[test]
+    fn host_bits_in_a_range_are_cleared() {
+        let policy = policy_for("10.1.2.3/8");
+        assert_eq!(policy.describe(), "only 10.0.0.0/8");
+        assert_eq!(decide(&policy, "10.9.9.9"), AccessDecision::Allow);
+        assert_eq!(
+            policy_for("10.0.0.0/8, 10.7.7.7/8").describe(),
+            "only 10.0.0.0/8"
+        );
+    }
+
+    #[test]
+    fn a_range_that_admits_every_peer_is_refused() {
+        for entry in ["0.0.0.0/0", "::/0", "10.0.0.0/0", "10.0.0.4, 0.0.0.0/0"] {
+            let error = Config::from_map(map(&[
+                ("AMTRAK_BIND_ADDR", "0.0.0.0:8080"),
+                ("AMTRAK_ALLOWED_PEER_IPS", entry),
+            ]))
+            .unwrap_err();
+            assert_eq!(error.field(), "AMTRAK_ALLOWED_PEER_IPS", "{entry}");
+            assert!(error.reason().contains("admits every peer"), "{entry}");
+        }
+    }
+
+    #[test]
+    fn a_malformed_range_is_refused_and_named() {
+        for (entry, fragment) in [
+            ("10.0.0.0/33", "prefix 33"),
+            ("fd00::/129", "prefix 129"),
+            ("10.0.0.0/abc", "not a number"),
+            ("10.0.0.0/", "not a number"),
+            ("10.0.0.0/-1", "not a number"),
+            ("/8", "invalid address"),
+            ("nope/8", "invalid address"),
+            ("10.0.0/8", "invalid address"),
+        ] {
+            let error = Config::from_map(map(&[("AMTRAK_ALLOWED_PEER_IPS", entry)])).unwrap_err();
+            assert_eq!(error.field(), "AMTRAK_ALLOWED_PEER_IPS", "{entry}");
+            assert!(
+                error.reason().contains(entry),
+                "{entry}: {}",
+                error.reason()
+            );
+            assert!(
+                error.reason().contains(fragment),
+                "{entry}: {}",
+                error.reason()
+            );
+        }
+    }
+
+    #[test]
+    fn a_range_does_not_stand_in_for_an_empty_allowlist() {
+        let error = Config::from_map(map(&[("AMTRAK_BIND_ADDR", "0.0.0.0:8080")]))
+            .unwrap()
+            .validate_with(|_| Ok(()), || None)
+            .unwrap_err();
+        assert_eq!(error.field(), "AMTRAK_ALLOWED_PEER_IPS");
     }
 
     #[test]
