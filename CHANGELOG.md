@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **CIDR ranges in `AMTRAK_ALLOWED_PEER_IPS`.** An entry of the form `address/prefix`
+  (`10.0.0.0/8`, `fd12:3456::/32`) admits every peer inside the range, beside exact addresses and
+  `gateway`, so the feed can run on a private network where the caller's address changes on every
+  deploy. A prefix of `0` is refused with an error naming the entry, a malformed range is refused
+  the same way, and a range alone satisfies the rule that a non-loopback bind needs an allowlist.
+  The startup banner lists the ranges. An IPv4-mapped IPv6 peer (`::ffff:a.b.c.d`) is now judged
+  as its IPv4 address, for exact entries and for the loopback-only default too. Forwarded headers
+  are still ignored (#201).
+
 ### Fixed
 
 - **Runtime image picks up the current Debian security updates.** The release gates reuse a cached
