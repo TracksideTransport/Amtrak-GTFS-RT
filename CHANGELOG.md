@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- **Runtime image picks up the current Debian security updates.** The release gates reuse a cached
+  build, so the `apt-get upgrade` layer kept old `libc6`, `libdbus-1-3` and `util-linux` packages and
+  failed the vulnerability gate even though the base digest was already the newest. The Dockerfile now
+  has an `APT_REFRESH` build argument that invalidates that layer when its value changes.
+
 ## [0.12.1] - 2026-12-03
 
 ### Fixed

@@ -184,7 +184,12 @@ ENV PLAYWRIGHT_BROWSERS_PATH=/ms-playwright \
 # and tini. libatomic1 is for the Node.js runtime Playwright bundles (Node 26 links
 # libatomic.so.1). `playwright install --with-deps` would also pull Xvfb and large font packs that
 # headless-shell capture does not need. Upgrade first: the slim tag can lag Debian security fixes.
-RUN apt-get update \
+# APT_REFRESH only exists to invalidate this layer: the release gates reuse a cached build, so a
+# stale `apt-get upgrade` layer keeps old packages even when the base digest is already the newest.
+# Change its value (a date) when the vulnerability gate reports fixable Debian findings.
+ARG APT_REFRESH=2026-12-11
+RUN echo "apt layer ${APT_REFRESH}" \
+    && apt-get update \
     && apt-get upgrade --yes --no-install-recommends \
     && apt-get install --yes --no-install-recommends \
         ca-certificates \
