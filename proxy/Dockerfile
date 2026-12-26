@@ -3,7 +3,7 @@
 # Caddy's standard build has no per-IP rate limit, so this image adds
 # github.com/mholt/caddy-ratelimit. Both upstream images are digest-pinned. The release
 # gate builds this Dockerfile and scans the result.
-FROM caddy:2.11.9-builder-alpine@sha256:646fee578e680989ca5c7fd1ce6f1de574d19fd71ef2221810cc0510a9f40c86 AS builder
+FROM caddy:2.11.9-builder-alpine@sha256:86e132d1d6db8850352b2dbc15f82a4cb25363ac305ee41e11405873e5931f37 AS builder
 
 WORKDIR /src
 # Caddy 2.11.7 still vendors older golang.org/x/net, go-jose, and klauspost/compress.
